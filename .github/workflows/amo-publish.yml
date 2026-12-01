@@ -1,0 +1,52 @@
+# 手动重试：只把某个正式版重新提交到 Firefox AMO（不会碰 Chrome / Edge）。
+# 两种触发：Actions 页手动运行并填 tag（如 v0.1.19）；或推一个 amo-v0.1.19 这样的 tag。
+name: Firefox AMO 重试
+
+on:
+  push:
+    tags: ['amo-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '正式版 tag，例如 v0.1.19'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  amo:
+    runs-on: ${{ vars.CI_RUNNER == 'github' && 'ubuntu-latest' || fromJSON('["self-hosted","celesto-micro"]') }}
+    steps:
+      - name: 确定版本
+        id: v
+        env:
+          RAW: ${{ inputs.tag || github.ref_name }}
+        run: |
+          T="${RAW#amo-}"
+          echo "tag=$T" >> "$GITHUB_OUTPUT"
+          echo "version=${T#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.v.outputs.tag }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm zip:firefox
+      - name: 提交 Firefox AMO
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          pnpm dlx web-ext@8 sign \
+            --source-dir .output/firefox-mv3 \
+            --artifacts-dir .output/amo \
+            --channel listed \
+            --api-key "$AMO_JWT_ISSUER" \
+            --api-secret "$AMO_JWT_SECRET" \
+            --upload-source-code ".output/navill-$V-sources.zip" \
+            --approval-timeout 0
